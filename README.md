@@ -1,31 +1,36 @@
 # Туристический сайт «Шумбрат — Мордовия»
 
-Статический сайт на HTML/CSS/JavaScript. Сборка и установка зависимостей не требуются.
+Статический сайт (HTML/CSS/JS) + serverless-функции Vercel. Сборка не требуется.
 
 ## Структура
 
 ```text
-mordovia-tourism-github-vercel-fixed/
 ├── index.html
 ├── mordovia-traveler-passport.html
 ├── vercel.json
 ├── .gitignore
-├── .nojekyll
-├── README.md
-└── assets/
-    └── img-*.jpg / img-*.png
+├── images/      — картинки сайта
+├── fonts/       — шрифт Onest
+├── api/
+│   ├── chat.js      — Лисичка (OpenRouter)
+│   └── events.js    — афиша Саранска (KASSIR.RU), GET /api/events
+└── lib/
+    └── events.js    — логика сбора афиши
 ```
 
-Изображения вынесены из `index.html` в папку `assets/`, чтобы уменьшить размер HTML-файла и упростить загрузку в GitHub. Не удаляйте папку `assets` и не переименовывайте файлы изображений. Главный файл — `index.html`.
+Обе HTML-страницы лежат в корне рядом друг с другом; папки `images`, `fonts`, `api`, `lib` — тоже в корне.
 
-## Публикация через GitHub и Vercel
+## Деплой
 
-1. Распакуйте ZIP-архив на компьютере.
-2. Создайте пустой репозиторий на GitHub.
-3. Загрузите **содержимое этой папки**, а не сам ZIP-архив. Удобнее всего использовать GitHub Desktop: `Add an Existing Repository` / создать локальный репозиторий в распакованной папке, затем `Publish repository`. Через веб-интерфейс GitHub выберите `Add file → Upload files` и перетащите файлы из папки; для `assets/` сохраните саму папку и её содержимое.
-4. На Vercel выберите `Add New → Project`, импортируйте репозиторий GitHub.
-5. Framework Preset: `Other`. Build Command оставьте пустым, Output Directory — `.` (или значение по умолчанию для статического проекта). Нажмите Deploy.
+GitHub → Vercel: Add New → Project, Framework Preset: `Other`, Build Command и Output Directory пустые.
 
-## Важно
+## Переменные окружения (Vercel → Settings → Environment Variables)
 
-`index.html` и `mordovia-traveler-passport.html` должны лежать в корне проекта, рядом друг с другом; папка `assets` тоже должна быть в корне. Данные профиля в текущей демонстрационной версии хранятся на стороне браузера; это не полноценная серверная авторизация.
+- `OPENROUTER_API_KEY` — обязательно, для Лисички
+- `OPENROUTER_MODEL`, `OPENROUTER_SITE_URL`, `OPENROUTER_APP_NAME` — необязательно
+
+После изменения переменных сделайте Redeploy.
+
+## Проверка афиши
+
+Откройте `/api/events`: поле `status` должно быть `ok`, а в `events` — список. Если `unavailable`, причины в `diagnostics.errors`.

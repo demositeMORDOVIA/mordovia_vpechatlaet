@@ -3,11 +3,18 @@
     "api/chat.js": {
       "maxDuration": 60
     },
-    "api/live-data.js": {
-      "maxDuration": 20
-    },
     "api/events.js": {
       "maxDuration": 60
     }
-  }
+  },
+  "headers": [
+    {
+      "source": "/images/(.*)",
+      "headers": [{ "key": "Cache-Control", "value": "public, max-age=604800, stale-while-revalidate=86400" }]
+    },
+    {
+      "source": "/fonts/(.*)",
+      "headers": [{ "key": "Cache-Control", "value": "public, max-age=2592000" }]
+    }
+  ]
 }
