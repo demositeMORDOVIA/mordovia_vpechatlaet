@@ -1,5 +1,4 @@
 const https = require("https");
-const crypto = require("crypto");
 
 const SYSTEM_PROMPT = `Ты — Лисичка, дружелюбный туристический помощник сайта «Шумбрат — Мордовия». Помогай планировать поездки по Саранску и Республике Мордовия.
 
@@ -25,37 +24,26 @@ const SYSTEM_PROMPT = `Ты — Лисичка, дружелюбный тури�
 Учитывай предыдущие сообщения. Если данных достаточно, не задавай лишних вопросов — предложи разумный вариант.
 `;
 
-// Токен доступа GigaChat живёт 30 минут — кэшируем его между запросами.
-let cachedToken = null;
-let cachedUntil = 0;
-
-// HTTPS-запрос через встроенный модуль. Сертификаты Сбера (Минцифры) Node по умолчанию не знает,
-// поэтому для запросов к Сберу есть два варианта: свой сертификат в GIGACHAT_CA_CERT
-// или (если его нет) отключённая проверка — только для этих двух адресов, не для всего сервера.
-function httpsRequest(urlString, { method = "POST", headers = {}, body = "", timeout = 20000 }) {
+function httpsRequest(urlString, { headers = {}, body = "", timeout = 45000 }) {
   return new Promise((resolve, reject) => {
     const url = new URL(urlString);
-    const options = {
-      method,
+    const req = https.request({
+      method: "POST",
       hostname: url.hostname,
       port: url.port || 443,
       path: url.pathname + url.search,
-      headers: { ...headers, "Content-Length": Buffer.byteLength(body) }
-    };
-    const caCert = (process.env.GIGACHAT_CA_CERT || "").trim();
-    if (caCert) {
-      options.ca = caCert.replace(/\\n/g, "\n");
-    } else {
-      options.rejectUnauthorized = false;
-    }
-
-    const req = https.request(options, response => {
+      headers: {
+        ...headers,
+        "Content-Length": Buffer.byteLength(body)
+      }
+    }, response => {
       let data = "";
       response.setEncoding("utf8");
-      response.on("data", chunk => (data += chunk));
+      response.on("data", chunk => { data += chunk; });
       response.on("end", () => {
         let json = {};
-        try { json = JSON.parse(data); } catch (e) { json = { raw: data.slice(0, 300) }; }
+        try { json = JSON.parse(data); }
+        catch (_) { json = { raw: data.slice(0, 1000) }; }
         resolve({ status: response.statusCode, json });
       });
     });
@@ -71,66 +59,41 @@ function httpsRequest(urlString, { method = "POST", headers = {}, body = "", tim
   });
 }
 
-async function getToken(authKey, scope) {
-  if (cachedToken && Date.now() < cachedUntil) return cachedToken;
-
-  const key = authKey.replace(/^Basic\s+/i, "").trim();
-  const { status, json } = await httpsRequest(
-    "https://ngw.devices.sberbank.ru:9443/api/v2/oauth",
-    {
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        Accept: "application/json",
-        RqUID: crypto.randomUUID(),
-        Authorization: `Basic ${key}`
-      },
-      body: `scope=${encodeURIComponent(scope)}`,
-      timeout: 15000
-    }
-  );
-
-  if (status !== 200 || !json.access_token) {
-    const msg = json.message || json.error_description || json.raw || "нет описания";
-    throw Object.assign(new Error(`OAuth ${status}: ${msg}`), { oauth: true });
-  }
-
-  cachedToken = json.access_token;
-  cachedUntil = Date.now() + 25 * 60 * 1000;
-  return cachedToken;
-}
-
 module.exports = async function handler(req, res) {
   if (req.method !== "POST") {
     res.setHeader("Allow", "POST");
     return res.status(405).json({ error: "Используйте POST-запрос." });
   }
 
-  const authKey = process.env.GIGACHAT_AUTH_KEY;
-  if (!authKey || !authKey.trim()) {
-    console.error("LISICHKA_DIAG: GIGACHAT_AUTH_KEY is missing");
+  // Убираем пробелы/переносы/невидимые символы — из-за них Node даёт ERR_INVALID_CHAR
+  const apiKey = String(process.env.OPENROUTER_API_KEY || "")
+    .replace(/^\s+|\s+$/g, "")
+    .replace(/[\r\n\t]/g, "")
+    .replace(/[^\x20-\x7E]/g, "");
+  if (!apiKey) {
+    console.error("LISICHKA_DIAG: OPENROUTER_API_KEY is missing");
     return res.status(500).json({
-      error: "Сервер не получил GIGACHAT_AUTH_KEY. Добавьте ключ в настройках Vercel и сделайте Redeploy."
+      error: "На сервере не задан OPENROUTER_API_KEY. Добавьте ключ OpenRouter в Environment Variables проекта Vercel и выполните Redeploy."
     });
   }
 
-  const scope = (process.env.GIGACHAT_SCOPE || "GIGACHAT_API_PERS").trim();
-  const model = (process.env.GIGACHAT_MODEL || "GigaChat").trim();
+  const model = String(process.env.OPENROUTER_MODEL || "openai/gpt-4o-mini")
+    .replace(/[^\x20-\x7E]/g, "")
+    .trim() || "openai/gpt-4o-mini";
 
   try {
     const incoming = Array.isArray(req.body && req.body.messages) ? req.body.messages : [];
-
-    // Фронтенд присылает историю в формате {role: user|model, parts:[{text}]} — переводим в формат GigaChat.
     const history = incoming
-      .filter(m => (m.role === "user" || m.role === "model") && Array.isArray(m.parts))
+      .filter(message => (message.role === "user" || message.role === "model") && Array.isArray(message.parts))
       .slice(-12)
-      .map(m => ({
-        role: m.role === "model" ? "assistant" : "user",
-        content: m.parts
-          .filter(p => p && typeof p.text === "string")
-          .map(p => p.text.slice(0, 4000))
+      .map(message => ({
+        role: message.role === "model" ? "assistant" : "user",
+        content: message.parts
+          .filter(part => part && typeof part.text === "string")
+          .map(part => part.text.slice(0, 4000))
           .join("\n")
       }))
-      .filter(m => m.content.trim());
+      .filter(message => message.content.trim());
 
     while (history.length && history[0].role !== "user") history.shift();
 
@@ -145,50 +108,46 @@ module.exports = async function handler(req, res) {
       max_tokens: 2048
     });
 
-    let result = null;
+    // Заголовки только ASCII: кириллица в X-Title даёт ERR_INVALID_CHAR в Node.js
+    const siteUrl = String(process.env.OPENROUTER_SITE_URL || "https://mordovia-tourism.vercel.app")
+      .replace(/[^\x20-\x7E]/g, "")
+      .trim() || "https://mordovia-tourism.vercel.app";
+    const appName = String(process.env.OPENROUTER_APP_NAME || "Mordovia Lisichka")
+      .replace(/[^\x20-\x7E]/g, "")
+      .trim() || "Mordovia Lisichka";
 
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const token = await getToken(authKey, scope);
-      console.log(`LISICHKA_DIAG: GigaChat attempt ${attempt + 1}/2`);
+    const result = await httpsRequest("https://openrouter.ai/api/v1/chat/completions", {
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Authorization: "Bearer " + apiKey,
+        "HTTP-Referer": siteUrl,
+        "X-Title": appName
+      },
+      body: payload,
+      timeout: 45000
+    });
 
-      result = await httpsRequest("https://gigachat.devices.sberbank.ru/api/v1/chat/completions", {
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-          Authorization: `Bearer ${token}`
-        },
-        body: payload,
-        timeout: 45000
-      });
-
-      if (result.status === 401 && attempt === 0) {
-        cachedToken = null; // токен устарел — получим новый и повторим
-        continue;
-      }
-      break;
-    }
-
-    if (result.status !== 200) {
-      const msg = result.json.message || result.json.raw || "нет описания";
-      console.error("LISICHKA_DIAG: GigaChat HTTP", result.status, msg);
-      return res.status(502).json({ error: `Ошибка GigaChat (${result.status}): ${msg}` });
+    if (result.status < 200 || result.status >= 300) {
+      const details = result.json.error?.message || result.json.message || result.json.raw || "нет описания";
+      console.error("LISICHKA_DIAG: OpenRouter HTTP", result.status, details);
+      return res.status(502).json({ error: `Ошибка OpenRouter (${result.status}): ${String(details).slice(0, 500)}` });
     }
 
     const reply = (result.json.choices?.[0]?.message?.content || "").trim();
     if (!reply) {
-      return res.status(502).json({ error: "GigaChat не вернул текстовый ответ. Попробуйте ещё раз." });
+      return res.status(502).json({ error: "OpenRouter не вернул текстовый ответ. Попробуйте ещё раз." });
     }
 
-    console.log("LISICHKA_DIAG: response received successfully");
+    console.log(`LISICHKA_DIAG: OpenRouter response received; model=${model}`);
     return res.status(200).json({ reply });
   } catch (error) {
-    console.error("LISICHKA_DIAG: internal error", error?.message || String(error));
+    console.error("LISICHKA_DIAG: OpenRouter internal error", error?.message || String(error));
     if (error && error.name === "TimeoutError") {
-      return res.status(504).json({ error: "GigaChat слишком долго отвечает. Попробуйте ещё раз." });
+      return res.status(504).json({ error: "Лисичка слишком долго отвечает через OpenRouter. Попробуйте ещё раз." });
     }
-    if (error && error.oauth) {
-      return res.status(502).json({ error: `Не удалось получить токен GigaChat: ${error.message}` });
-    }
-    return res.status(502).json({ error: `Не удалось связаться с GigaChat: ${error?.code || error?.message || "неизвестная ошибка"}` });
+    return res.status(502).json({
+      error: `Не удалось связаться с OpenRouter: ${error?.code || error?.message || "неизвестная ошибка"}`
+    });
   }
 };
